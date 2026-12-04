@@ -21,6 +21,10 @@ class LLMToolMetadata(BaseModel):
     name: str
     description: str
     parameters: list[LLMToolMetadataParameter]
+    # The call is the whole effect (an avatar gesture, say) and its result
+    # needs no spoken reply. A model client may submit the result without
+    # asking the model to continue; clients that ignore it behave as before.
+    silent_result: bool = False
 
 
 class ImageURL(TypedDict, total=False):

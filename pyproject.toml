@@ -1,6 +1,6 @@
 [project]
 name = "ten_ai_base"
-version = "0.7.66"
+version = "0.7.67"
 description = "TEN Framework base AI module"
 requires-python = ">=3.10"
 dependencies = [

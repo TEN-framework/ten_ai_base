@@ -91,6 +91,7 @@ class ProvideFeaturesPayload(BaseModel):
 class ModuleConnectionStatusChanged(BaseModel):
     id: str = ""        # uuid
     module: str = ""    # module type
+    state_session_id: str = ""  # connection episode id (minted on connecting)
     vendor_info: ModuleErrorVendorInfo | None = None
     current: ModuleConnectionStatus | None = None
     last: ModuleConnectionStatus | None = None

@@ -159,6 +159,9 @@
           "module": {
             "type": "string"
           },
+          "state_session_id": {
+            "type": "string"
+          },
           "vendor_info": {
             "type": "object",
             "properties": {

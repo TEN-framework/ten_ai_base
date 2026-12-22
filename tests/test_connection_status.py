@@ -30,6 +30,21 @@ def test_happy_path_transitions():
     assert disconnected.code == 1006
     assert disconnected.message == "closed"
     assert machine.status == ModuleConnectionStatus.DISCONNECTED
+    assert connecting.state_session_id
+    assert connected.state_session_id == connecting.state_session_id
+    assert disconnected.state_session_id == connecting.state_session_id
+
+
+def test_state_session_id_reminted_on_new_connecting():
+    machine = ConnectionStatusMachine()
+    first = machine.try_connecting()
+    assert first is not None
+    machine.try_connected()
+    machine.try_disconnected()
+
+    second = machine.try_connecting()
+    assert second is not None
+    assert second.state_session_id != first.state_session_id
 
 
 def test_idempotent_transitions_return_none():

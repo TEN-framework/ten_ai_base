@@ -32,6 +32,7 @@ def test_avatar_reporting_interface_contract() -> None:
     assert {
         "id",
         "module",
+        "state_session_id",
         "vendor_info",
         "current",
         "last",

@@ -388,6 +388,9 @@ def test_connection_status_events_are_sent_by_base():
         "code": "",
         "message": "",
     }
+    episode_id = payloads[0]["state_session_id"]
+    assert episode_id == payloads[1]["state_session_id"] == payloads[2]["state_session_id"]
+    assert len(episode_id) == 32
 
 
 def test_vendor_metadata_is_added_to_metrics_and_errors():

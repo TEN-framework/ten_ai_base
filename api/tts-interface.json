@@ -181,9 +181,6 @@
                     "module": {
                         "type": "string"
                     },
-                    "state_session_id": {
-                        "type": "string"
-                    },
                     "vendor_info": {
                         "type": "object",
                         "properties": {
@@ -214,6 +211,9 @@
                         "type": "object",
                         "properties": {
                             "session_id": {
+                                "type": "string"
+                            },
+                            "connection_session_id": {
                                 "type": "string"
                             },
                             "turn_id": {

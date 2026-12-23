@@ -7,14 +7,14 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .message import ModuleConnectionStatus
+from .message import ModuleConnectionStatus, metadata_with_connection_session_id
 
 
 @dataclass(frozen=True)
 class ConnectionStatusTransition:
     current: ModuleConnectionStatus
     last: ModuleConnectionStatus
-    state_session_id: str = ""
+    connection_session_id: str = ""
     code: int = 0
     message: str = ""
     valid: bool = True
@@ -35,7 +35,7 @@ class ConnectionStatusMachine:
         initial: ModuleConnectionStatus = ModuleConnectionStatus.DISCONNECTED,
     ) -> None:
         self._status = initial
-        self._state_session_id: str | None = None
+        self._connection_session_id: str | None = None
 
     @property
     def status(self) -> ModuleConnectionStatus:
@@ -84,9 +84,9 @@ class ConnectionStatusMachine:
             message=message,
         )
 
-    def _mint_state_session_id(self) -> str:
-        self._state_session_id = uuid.uuid4().hex
-        return self._state_session_id
+    def _mint_connection_session_id(self) -> str:
+        self._connection_session_id = uuid.uuid4().hex
+        return self._connection_session_id
 
     def _apply(
         self,
@@ -98,19 +98,19 @@ class ConnectionStatusMachine:
         last_status = self._status
         valid = self.is_valid_transition(last_status, new_status)
         if new_status == ModuleConnectionStatus.CONNECTING:
-            state_session_id = self._mint_state_session_id()
-        elif self._state_session_id is None:
-            state_session_id = self._mint_state_session_id()
+            connection_session_id = self._mint_connection_session_id()
+        elif self._connection_session_id is None:
+            connection_session_id = self._mint_connection_session_id()
         else:
-            state_session_id = self._state_session_id
+            connection_session_id = self._connection_session_id
         self._status = new_status
         disconnected = new_status == ModuleConnectionStatus.DISCONNECTED
         if disconnected:
-            self._state_session_id = None
+            self._connection_session_id = None
         return ConnectionStatusTransition(
             current=new_status,
             last=last_status,
-            state_session_id=state_session_id,
+            connection_session_id=connection_session_id,
             code=code if disconnected else 0,
             message=message if disconnected else "",
             valid=valid,
@@ -171,13 +171,17 @@ def connection_status_wire_fields(
     transition: ConnectionStatusTransition,
     current: str,
     *,
+    metadata: dict[str, object] | None = None,
     code: int = 0,
     message: str = "",
 ) -> dict[str, object]:
     is_disconnected = current == "disconnected"
     return {
-        "state_session_id": transition.state_session_id,
         "last": transition.last.value if transition.last else None,
         "code": code if is_disconnected else 0,
         "message": message if is_disconnected else "",
+        "metadata": metadata_with_connection_session_id(
+            metadata,
+            transition.connection_session_id,
+        ),
     }

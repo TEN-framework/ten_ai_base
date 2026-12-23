@@ -18,6 +18,7 @@ from .message import (
     MetadataKey,
     ModuleConnectionStatus,
     ModuleConnectionStatusChanged,
+    metadata_with_connection_session_id,
     ModuleError,
     ModuleErrorVendorInfo,
     ModuleMetricKey,
@@ -724,13 +725,15 @@ class AsyncASRBaseExtension(InstrumentedExtension):
         event = ModuleConnectionStatusChanged(
             id=self.uuid,
             module=ModuleType.ASR,
-            state_session_id=transition.state_session_id,
             vendor_info=vendor_info or ModuleErrorVendorInfo(vendor=self.vendor()),
             current=transition.current,
             last=transition.last,
             code=transition.code,
             message=transition.message,
-            metadata=self._build_report_metadata(),
+            metadata=metadata_with_connection_session_id(
+                self._build_report_metadata(),
+                transition.connection_session_id,
+            ),
         )
 
         connection_data = Data.create(DATA_OUT_CONNECTION_STATUS_CHANGED)

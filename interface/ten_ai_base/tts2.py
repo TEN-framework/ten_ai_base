@@ -27,6 +27,7 @@ from .message import (
     ModuleMetrics,
     ModuleType,
     TTSAudioEndReason,
+    metadata_with_connection_session_id,
 )
 
 from .struct import TTSFlush, TTSTextInput, TTSTextResult
@@ -936,13 +937,15 @@ class AsyncTTS2BaseExtension(InstrumentedExtension, ABC):
         event = ModuleConnectionStatusChanged(
             id=self._active_connection_event_id(),
             module=ModuleType.TTS,
-            state_session_id=transition.state_session_id,
             vendor_info=vendor_info or ModuleErrorVendorInfo(vendor=self.vendor()),
             current=transition.current,
             last=transition.last,
             code=transition.code,
             message=transition.message,
-            metadata=self.update_metadata(self._active_request_id(), None),
+            metadata=metadata_with_connection_session_id(
+                self.update_metadata(self._active_request_id(), None),
+                transition.connection_session_id,
+            ),
         )
 
         data = Data.create(DATA_OUT_CONNECTION_STATUS_CHANGED)

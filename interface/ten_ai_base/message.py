@@ -9,10 +9,22 @@ from typing import Any
 
 class MetadataKey(str, Enum):
     SESSION_ID = "session_id"
+    CONNECTION_SESSION_ID = "connection_session_id"
     TURN_ID = "turn_id"
     VENDOR_METADATA = "vendor_metadata"
 
 VENDOR_METADATA_KEY = MetadataKey.VENDOR_METADATA.value
+
+
+def metadata_with_connection_session_id(
+    metadata: dict[str, Any] | None,
+    connection_session_id: str,
+) -> dict[str, Any]:
+    result = dict(metadata or {})
+    if connection_session_id:
+        result[MetadataKey.CONNECTION_SESSION_ID.value] = connection_session_id
+    return result
+
 
 class ModuleType(str, Enum):
     ASR = "asr"

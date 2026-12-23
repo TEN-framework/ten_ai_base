@@ -39,3 +39,5 @@ def test_avatar_reporting_interface_contract() -> None:
         "message",
         "metadata",
     } <= status_properties.keys()
+    metadata_properties = status_properties["metadata"]["properties"]
+    assert "connection_session_id" in metadata_properties

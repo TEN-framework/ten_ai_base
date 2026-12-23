@@ -278,6 +278,9 @@
                             "session_id": {
                                 "type": "string"
                             },
+                            "connection_session_id": {
+                                "type": "string"
+                            },
                             "vendor_metadata": {
                                 "type": "object",
                                 "properties": {}

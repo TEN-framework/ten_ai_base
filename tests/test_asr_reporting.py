@@ -145,6 +145,20 @@ async def async_test_connection_status_transitions(asr_ext):
         "code": "vendor-1006",
         "message": "vendor websocket closed",
     }
+    episode_ids = [
+        item[1]["metadata"]["connection_session_id"] for item in asr_ext.sent_data
+    ]
+    assert len(episode_ids) == 3
+    assert episode_ids[0] == episode_ids[1] == episode_ids[2]
+    assert len(episode_ids[0]) == 32
+
+    await asr_ext._emit_connection_transition(
+        asr_ext._connection_machine.try_connecting(),
+        already_done="skip",
+    )
+    assert (
+        asr_ext.sent_data[3][1]["metadata"]["connection_session_id"] != episode_ids[0]
+    )
 
 
 def test_connection_status_includes_masked_vendor_metadata(asr_ext):

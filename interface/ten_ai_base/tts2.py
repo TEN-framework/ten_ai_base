@@ -15,6 +15,7 @@ import uuid
 from opentelemetry import context as otel_context, trace
 
 from .otel.propagation import use_otel_context
+from .connection_status import ConnectionStatusMachine, ConnectionStatusTransition
 from .helper import AsyncQueue
 from .features import send_provide_features
 from .message import (
@@ -26,6 +27,7 @@ from .message import (
     ModuleMetrics,
     ModuleType,
     TTSAudioEndReason,
+    metadata_with_connection_session_id,
 )
 
 from .struct import TTSFlush, TTSTextInput, TTSTextResult
@@ -123,7 +125,7 @@ class AsyncTTS2BaseExtension(InstrumentedExtension, ABC):
         # Set in send_tts_audio_start(), reset in send_tts_audio_end() and flush
         # Used by send_tts_audio_data() to attach correct metadata to audio frames
         self.current_audio_request_id = None
-        self._connection_status = ModuleConnectionStatus.DISCONNECTED
+        self._connection_machine = ConnectionStatusMachine()
         self._connection_lock = asyncio.Lock()
         # A queue consumer does not inherit the producer's contextvars.
         self._request_traces: dict[
@@ -885,6 +887,26 @@ class AsyncTTS2BaseExtension(InstrumentedExtension, ABC):
         await self.send_metrics(metrics, request_id)
         self.ten_env.log_debug(f"metrics_connect_delay: {metrics}")
 
+    def _next_connection_transition(
+        self,
+        current: ModuleConnectionStatus,
+        *,
+        code: int = 0,
+        message: str = "",
+    ) -> ConnectionStatusTransition | None:
+        match current:
+            case ModuleConnectionStatus.CONNECTING:
+                return self._connection_machine.try_connecting()
+            case ModuleConnectionStatus.CONNECTED:
+                return self._connection_machine.try_connected()
+            case ModuleConnectionStatus.DISCONNECTED:
+                return self._connection_machine.try_disconnected(
+                    code=code,
+                    message=message,
+                )
+            case _:
+                return None
+
     async def _transition_connection_status(
         self,
         current: ModuleConnectionStatus,
@@ -893,9 +915,18 @@ class AsyncTTS2BaseExtension(InstrumentedExtension, ABC):
         message: str = "",
         vendor_info: ModuleErrorVendorInfo | None = None,
     ) -> None:
-        last = self._connection_status
-        if last == current:
+        transition = self._next_connection_transition(
+            current,
+            code=code,
+            message=message,
+        )
+        if transition is None:
             return
+
+        if not transition.valid:
+            self.ten_env.log_warn(
+                f"invalid connection transition: {transition.last} -> {transition.current}"
+            )
 
         if current in (
             ModuleConnectionStatus.CONNECTING,
@@ -903,16 +934,18 @@ class AsyncTTS2BaseExtension(InstrumentedExtension, ABC):
         ):
             self.start_otel_connection_span("tts.websocket.connection")
 
-        self._connection_status = current
         event = ModuleConnectionStatusChanged(
             id=self._active_connection_event_id(),
             module=ModuleType.TTS,
             vendor_info=vendor_info or ModuleErrorVendorInfo(vendor=self.vendor()),
-            current=current,
-            last=last,
-            code=code,
-            message=message,
-            metadata=self.update_metadata(self._active_request_id(), None),
+            current=transition.current,
+            last=transition.last,
+            code=transition.code,
+            message=transition.message,
+            metadata=metadata_with_connection_session_id(
+                self.update_metadata(self._active_request_id(), None),
+                transition.connection_session_id,
+            ),
         )
 
         data = Data.create(DATA_OUT_CONNECTION_STATUS_CHANGED)
@@ -939,7 +972,7 @@ class AsyncTTS2BaseExtension(InstrumentedExtension, ABC):
 
     @property
     def connection_status(self) -> ModuleConnectionStatus:
-        return self._connection_status
+        return self._connection_machine.status
 
     def is_connected(self) -> bool:
         """

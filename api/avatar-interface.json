@@ -191,6 +191,9 @@
               "session_id": {
                 "type": "string"
               },
+              "connection_session_id": {
+                "type": "string"
+              },
               "turn_id": {
                 "type": "int64"
               },

@@ -28,6 +28,7 @@ from .message import (
 )
 from .connection_status import ConnectionStatusMachine, ConnectionStatusTransition
 from .features import send_provide_features
+from .finalize_aligned_dumper import FinalizeAlignedDumper
 from .timeline import AudioTimeline
 from .utils import redact_json
 from .const import (
@@ -53,6 +54,7 @@ from ten_runtime import (
 )
 import asyncio
 import json
+import os
 
 
 def _connecting_before_start_connection(
@@ -120,14 +122,18 @@ class AsyncASRBaseExtension(InstrumentedExtension):
         self._connection_machine = ConnectionStatusMachine()
         self._segment_span: trace.Span | None = None
         self._segment_context: Context | None = None
+        self._finalize_dumper: FinalizeAlignedDumper | None = None
+        self._finalize_silence_duration_ms = 0
 
     def _begin_segment_trace(self) -> None:
         if self._segment_span is None and not self.stopped:
             self.start_otel_session_span(
-                self.otel_session_name, attributes={"ten.span.long_running": True},
+                self.otel_session_name,
+                attributes={"ten.span.long_running": True},
             )
             self._segment_span, self._segment_context = self._start_otel_span(
-                "asr.segment", parent_context=self._otel_session_context,
+                "asr.segment",
+                parent_context=self._otel_session_context,
             )
 
     def _end_segment_trace(self) -> None:
@@ -148,7 +154,9 @@ class AsyncASRBaseExtension(InstrumentedExtension):
     def _get_masked_vendor_metadata(self) -> dict[str, Any]:
         return redact_json(self.vendor_metadata() or {})
 
-    def _build_report_metadata(self, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _build_report_metadata(
+        self, extra: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         metadata: dict[str, Any] = {}
         if self.metadata is not None:
             metadata.update(self.metadata)
@@ -170,6 +178,18 @@ class AsyncASRBaseExtension(InstrumentedExtension):
 
         val, err = await ten_env.get_property_bool("auto_connect")
         self.auto_connect = True if err else val
+
+        dump_enabled = await self._is_finalize_aligned_dump_enabled(ten_env)
+        finalize_dump_dir = await self._resolve_finalize_aligned_dump_dir(ten_env)
+        if dump_enabled and finalize_dump_dir:
+            self._finalize_dumper = FinalizeAlignedDumper(
+                finalize_dump_dir, ten_env.log_warn
+            )
+            try:
+                await self._finalize_dumper.start()
+            except Exception as error:  # noqa: BLE001 - dump must not block extension init.
+                ten_env.log_warn(f"finalize_aligned_dumper start failed: {error}")
+                self._finalize_dumper = None
 
         asyncio.create_task(self._audio_frame_consumer())
 
@@ -207,6 +227,11 @@ class AsyncASRBaseExtension(InstrumentedExtension):
         self, ten_env: AsyncTenEnv, audio_frame: AudioFrame
     ) -> None:
         self._begin_segment_trace()
+        if self._finalize_dumper is not None:
+            try:
+                await self._finalize_dumper.append_pcm(audio_frame)
+            except Exception as error:  # noqa: BLE001
+                ten_env.log_warn(f"finalize_aligned_dumper append_pcm failed: {error}")
         await self.audio_frames_queue.put(audio_frame)
 
     async def on_data(self, ten_env: AsyncTenEnv, data: Data) -> None:
@@ -241,6 +266,18 @@ class AsyncASRBaseExtension(InstrumentedExtension):
                 attributes={"finalize_id": finalize_id},
                 span=self._segment_span,
             )
+            if self._finalize_dumper is not None:
+                try:
+                    await self._finalize_dumper.on_asr_finalize(
+                        self._session_id_from_asr_finalize(data)
+                    )
+                except Exception as error:  # noqa: BLE001
+                    ten_env.log_warn(
+                        f"finalize_aligned_dumper on_asr_finalize failed: {error}"
+                    )
+            # A finalize starts a new vendor segment. Extensions that inject
+            # trailing silence update this value while finalizing.
+            self._finalize_silence_duration_ms = 0
             with use_otel_context(self._segment_context or Context()):
                 await self.finalize(self.session_id)
 
@@ -260,6 +297,15 @@ class AsyncASRBaseExtension(InstrumentedExtension):
         self.stopped = True
 
         try:
+            if self._finalize_dumper is not None:
+                try:
+                    await self._finalize_dumper.on_stop_flush()
+                except Exception as error:  # noqa: BLE001
+                    ten_env.log_warn(
+                        f"finalize_aligned_dumper on_stop_flush failed: {error}"
+                    )
+                self._finalize_dumper = None
+
             await self.stop_connection()
 
             await self._emit_connection_transition(
@@ -409,6 +455,10 @@ class AsyncASRBaseExtension(InstrumentedExtension):
         stable_data = Data.create("asr_result")
 
         model_json = asr_result.model_dump()
+        dump_json = {
+            **model_json,
+            "silence_duration_ms": self._finalize_silence_duration_ms,
+        }
 
         stable_data.set_property_from_json(
             None,
@@ -421,8 +471,17 @@ class AsyncASRBaseExtension(InstrumentedExtension):
             f"send_asr_result: {model_json}", category=LOG_CATEGORY_TRANSCRIPTS
         )
 
+        if self._finalize_dumper is not None:
+            try:
+                await self._finalize_dumper.append_jsonl(dump_json)
+            except Exception as error:  # noqa: BLE001
+                self.ten_env.log_warn(
+                    f"finalize_aligned_dumper append_jsonl failed: {error}"
+                )
+
         if asr_result.final:
             self.uuid = self._get_uuid()  # Reset UUID for the next final turn
+            self._finalize_silence_duration_ms = 0
 
     @final
     async def send_asr_error(
@@ -709,9 +768,7 @@ class AsyncASRBaseExtension(InstrumentedExtension):
                 f"invalid connection transition: {transition.last} -> {transition.current}"
             )
 
-        await self._send_connection_status_changed(
-            transition, vendor_info=vendor_info
-        )
+        await self._send_connection_status_changed(transition, vendor_info=vendor_info)
 
     async def _send_connection_status_changed(
         self,
@@ -846,3 +903,52 @@ class AsyncASRBaseExtension(InstrumentedExtension):
         Handle error in audio timeline.
         """
         self.ten_env.log_error(error)
+
+    def set_finalize_silence_duration_ms(self, duration_ms: int | None) -> None:
+        """Record trailing silence sent to the vendor for the current finalize."""
+        if duration_ms is None:
+            self._finalize_silence_duration_ms = 0
+            return
+        self._finalize_silence_duration_ms = max(0, int(duration_ms))
+
+    async def _is_finalize_aligned_dump_enabled(self, ten_env: AsyncTenEnv) -> bool:
+        dump_flag, dump_err = await ten_env.get_property_bool("dump")
+        if not dump_err:
+            return dump_flag
+
+        return True
+
+    async def _resolve_finalize_aligned_dump_dir(
+        self, ten_env: AsyncTenEnv
+    ) -> str | None:
+        dump_root, root_err = await ten_env.get_property_string("dump_path")
+        if root_err or not dump_root:
+            return None
+
+        return os.path.join(dump_root.rstrip("/\\"), "asr_finalize_dump")
+
+    def _session_id_from_asr_finalize(self, data: Data) -> str | None:
+        metadata_raw, _ = data.get_property_to_json(PROPERTY_KEY_METADATA)
+        if metadata_raw:
+            try:
+                metadata = json.loads(metadata_raw)
+                session_id = metadata.get(PROPERTY_KEY_SESSION_ID)
+                if isinstance(session_id, str) and session_id:
+                    return session_id
+            except json.JSONDecodeError:
+                pass
+
+        body, _ = data.get_property_to_json(None)
+        if not body:
+            return None
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            return None
+        metadata = payload.get(PROPERTY_KEY_METADATA)
+        if not isinstance(metadata, dict):
+            return None
+        session_id = metadata.get(PROPERTY_KEY_SESSION_ID)
+        if isinstance(session_id, str) and session_id:
+            return session_id
+        return None
